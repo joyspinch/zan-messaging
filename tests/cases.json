@@ -1,0 +1,12 @@
+{
+  "messaging_bus": {
+    "arc": true,
+    "out": "tests/conformance/messaging_bus.out",
+    "src": "tests/conformance/messaging_bus.zan"
+  },
+  "opt_wave37_core": {
+    "arc": true,
+    "out": "tests/conformance/opt_wave37_core.out",
+    "src": "tests/conformance/opt_wave37_core.zan"
+  }
+}
