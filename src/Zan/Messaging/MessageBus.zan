@@ -163,19 +163,24 @@ public class MessageBus {
             MessageBus self = this;
             MessageHolder holder = new MessageHolder(command);
             MessageDelivery delivery = new MessageDelivery(this, this.channels, holder);
+            int finalHandlers = -1;
             Action finalAction = () => {
                 int now = self.CountHandlers(holder.Value);
-                if (now == 0) {
-                    throw new MessageException(MessageError.NoHandler, holder.Value,
-                        "MessageBus.Send: no handler is registered for this command");
-                }
-                if (now > 1) {
-                    throw new MessageException(MessageError.TooManyHandlers, holder.Value,
-                        "MessageBus.Send: expected exactly one handler, got " + now.ToString());
+                if (now != 1) {
+                    finalHandlers = now;
+                    return;
                 }
                 delivery.Run();
             };
             this.RunMiddleware(0, this.middleware.Count, holder, finalAction);
+            if (finalHandlers == 0) {
+                throw new MessageException(MessageError.NoHandler, holder.Value,
+                    "MessageBus.Send: no handler is registered for this command");
+            }
+            if (finalHandlers > 1) {
+                throw new MessageException(MessageError.TooManyHandlers, holder.Value,
+                    "MessageBus.Send: expected exactly one handler, got " + finalHandlers.ToString());
+            }
             this.delivered = this.delivered + delivery.Delivered();
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
