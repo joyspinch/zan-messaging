@@ -66,7 +66,7 @@ class Program {
         // Hosting grammar: Sunday = 7, 23:59 rollover, invalid -> null
         CronExpression ch = CronExpression.ParseHosting("0 0 * * 7");
         Check("cron_host_sun7", ch != null && ch.weekdays[0] && !ch.weekdays[1]);
-        DateTime nh = ch.GetNext(DateTime.FromParts(2026, 3, 14, 23, 59, 10));
+        DateTime nh = ch != null ? ch.GetNext(DateTime.FromParts(2026, 3, 14, 23, 59, 10)) : null;
         Check("cron_host_rollover", nh != null && nh.year == 2026 && nh.month == 3 && nh.day == 15 && nh.hour == 0 && nh.minute == 0);
         Check("cron_host_invalid", CronExpression.ParseHosting("bad cron") == null);
     }
