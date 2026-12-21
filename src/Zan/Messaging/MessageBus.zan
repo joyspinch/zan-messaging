@@ -3,19 +3,12 @@ using System.Collections.Generic;
 
 namespace Zan.Messaging;
 
-// 进程内消息总线（非线程安全）：Publish 广播、Send 单播命令（非 1 订阅者报错）、QueryEndpoint 请求-响应。
-// 通道由调用方创建并按运行期引用类型过滤（消息须为 class）；中间件按 Use 顺序包裹每次投递。
-// 订阅者异常在未配置 OnError 时直接抛出，配置后包装为 MessageException(HandlerFailed) 交给 errorHandler；中间件异常原样抛出。
+// 进程内消息通道聚合器（非线程安全）：消除单字段 Holder 与 Delivery 包装类，直接基于数组槽位执行中间件与投递。
 public class MessageBus {
-    // 登记的通道。
     private List<MessageChannelBase> channels;
-    // 中间件链。
     private List<MessageMiddleware> middleware;
-    // 错误处理器（没有则订阅者异常直接抛出）。
     private Action<Exception, object> errorHandler;
-    // 累计投递的订阅者次数。
     private int delivered;
-    // 当前重入投递深度（防止循环发布导致栈溢出）。
     private int dispatchDepth;
     public static int MaxDispatchDepth = 64;
     public static int MaxMiddlewareCount = 256;
@@ -28,7 +21,6 @@ public class MessageBus {
         this.dispatchDepth = 0;
     }
 
-    // 登记一个通道（同一通道登记两次会收到两遍消息）。
     public MessageBus Register(MessageChannelBase channel) {
         if (channel == null) {
             throw new MessageException(MessageError.InvalidHandler, null,
@@ -38,8 +30,7 @@ public class MessageBus {
         return this;
     }
 
-    // 把查询端点接到总线的中间件链上（端点仍然由使用者持有）。
-    public MessageBus RegisterEndpoint(QueryEndpointBase endpoint) {
+    public MessageBus RegisterEndpoint<T, TResult>(QueryEndpoint<T, TResult> endpoint) {
         if (endpoint == null) {
             throw new MessageException(MessageError.InvalidHandler, null,
                 "MessageBus.RegisterEndpoint: the endpoint must not be null");
@@ -48,19 +39,11 @@ public class MessageBus {
         return this;
     }
 
-    // 登记的通道数量。
     public int ChannelCount() { return this.channels.Count; }
-
-    // 中间件数量。
     public int MiddlewareCount() { return this.middleware.Count; }
-
-    // 累计投递次数（订阅者被调用的总次数）。
     public int DeliveredCount() { return this.delivered; }
-
-    // 是否登记了错误处理器。
     public bool HasErrorHandler() { return this.errorHandler != null; }
 
-    // 登记一个中间件（按登记顺序包裹投递）。
     public MessageBus Use(MessageMiddleware handler) {
         if (handler == null) {
             throw new MessageException(MessageError.InvalidHandler, null,
@@ -74,7 +57,6 @@ public class MessageBus {
         return this;
     }
 
-    // 登记错误处理器（订阅者抛异常时调用；不登记则原样抛出）。
     public MessageBus OnError(Action<Exception, object> handler) {
         if (handler == null) {
             throw new MessageException(MessageError.InvalidHandler, null,
@@ -84,7 +66,6 @@ public class MessageBus {
         return this;
     }
 
-    // 广播：所有匹配通道的所有订阅者都收到（返回被调用的订阅者数量）。
     public int Publish(object message) {
         if (message == null) {
             throw new MessageException(MessageError.InvalidMessage, null,
@@ -134,7 +115,6 @@ public class MessageBus {
         return called;
     }
 
-    // 命令：恰好一个订阅者，零个或多个都报错。
     public void Send(object command) {
         if (command == null) {
             throw new MessageException(MessageError.InvalidMessage, null,
@@ -161,27 +141,29 @@ public class MessageBus {
                 return;
             }
             MessageBus self = this;
-            MessageHolder holder = new MessageHolder(command);
-            MessageDelivery delivery = new MessageDelivery(this, this.channels, holder);
-            int finalHandlers = -1;
+            object[] msgBox = new object[1];
+            msgBox[0] = command;
+            int[] state = new int[2];
+            state[0] = -1;
+            state[1] = 0;
             Action finalAction = () => {
-                int now = self.CountHandlers(holder.Value);
+                int now = self.CountHandlers(msgBox[0]);
                 if (now != 1) {
-                    finalHandlers = now;
+                    state[0] = now;
                     return;
                 }
-                delivery.Run();
+                state[1] = self.DeliverDirect(msgBox[0]);
             };
-            this.RunMiddleware(0, this.middleware.Count, holder, finalAction);
-            if (finalHandlers == 0) {
-                throw new MessageException(MessageError.NoHandler, holder.Value,
+            this.RunMiddleware(0, this.middleware.Count, msgBox, finalAction);
+            if (state[0] == 0) {
+                throw new MessageException(MessageError.NoHandler, msgBox[0],
                     "MessageBus.Send: no handler is registered for this command");
             }
-            if (finalHandlers > 1) {
-                throw new MessageException(MessageError.TooManyHandlers, holder.Value,
-                    "MessageBus.Send: expected exactly one handler, got " + finalHandlers.ToString());
+            if (state[0] > 1) {
+                throw new MessageException(MessageError.TooManyHandlers, msgBox[0],
+                    "MessageBus.Send: expected exactly one handler, got " + state[0].ToString());
             }
-            this.delivered = this.delivered + delivery.Delivered();
+            this.delivered = this.delivered + state[1];
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
         }
@@ -193,16 +175,16 @@ public class MessageBus {
             this.delivered = this.delivered + called;
             return called;
         }
-        MessageHolder holder = new MessageHolder(message);
-        MessageDelivery delivery = new MessageDelivery(this, this.channels, holder);
-        Action finalAction = () => { delivery.Run(); };
-        this.RunMiddleware(0, this.middleware.Count, holder, finalAction);
-        int called = delivery.Delivered();
-        this.delivered = this.delivered + called;
-        return called;
+        MessageBus self = this;
+        object[] msgBox = new object[1];
+        msgBox[0] = message;
+        int[] countBox = new int[1];
+        Action finalAction = () => { countBox[0] = self.DeliverDirect(msgBox[0]); };
+        this.RunMiddleware(0, this.middleware.Count, msgBox, finalAction);
+        this.delivered = this.delivered + countBox[0];
+        return countBox[0];
     }
 
-    // 跑中间件链（公开给查询端点用）。
     public void RunPipeline(object message, Action finalAction) {
         if (this.dispatchDepth >= MessageBus.MaxDispatchDepth) {
             throw new MessageException(MessageError.InvalidMessage, message,
@@ -215,13 +197,14 @@ public class MessageBus {
                 if (finalAction != null) { finalAction(); }
                 return;
             }
-            this.RunMiddleware(0, mc, new MessageHolder(message), finalAction);
+            object[] msgBox = new object[1];
+            msgBox[0] = message;
+            this.RunMiddleware(0, mc, msgBox, finalAction);
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
         }
     }
 
-    // 报告订阅者的异常（登记了错误处理器时用）。
     public void ReportError(Exception cause, object message) {
         Action<Exception, object> handler = this.errorHandler;
         if (handler == null) { return; }
@@ -230,15 +213,18 @@ public class MessageBus {
         handler(wrapped, message);
     }
 
-    // 逐层跑中间件（递归深度 = 入口快照的中间件数量）。
-    private void RunMiddleware(int index, int count, MessageHolder holder, Action finalAction) {
+    private void RunMiddleware(int index, int count, object[] msgBox, Action finalAction) {
         if (index >= count || index >= this.middleware.Count) {
             if (finalAction != null) { finalAction(); }
             return;
         }
+        MessageMiddleware current = this.middleware[index];
+        if (current == null) {
+            this.RunMiddleware(index + 1, count, msgBox, finalAction);
+            return;
+        }
         MessageBus self = this;
-        Action next = () => { self.RunMiddleware(index + 1, count, holder, finalAction); };
-        MessageMiddleware handler = this.middleware[index];
-        handler(holder.Value, next);
+        int nextIdx = index + 1;
+        current(msgBox[0], () => { self.RunMiddleware(nextIdx, count, msgBox, finalAction); });
     }
 }
