@@ -9,7 +9,7 @@ namespace Zan.Messaging;
 // 类型参数是具体的）。委托里如果捕获 `this`，就会形成"通道 → 委托 → 通道"
 // 的引用环（ARC 回收不掉）。改成捕获这个订阅表：通道 → 委托 → 订阅表，
 // 没有环。
-public class SubscriptionList<T> {
+internal class SubscriptionList<T> {
     // 订阅者槽位（退订后置 null，立即释放闭包引用；空洞过多时保序紧凑防止长期退订内存无限增长）。
     private List<Action<T>> handlers;
     private List<int> ids;
