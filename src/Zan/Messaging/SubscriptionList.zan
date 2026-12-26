@@ -14,6 +14,7 @@ internal class SubscriptionList<T> {
     private List<Action<T>> handlers;
     private List<int> ids;
     private Dictionary<int, int> idToSlot;
+    private Action<T> singleHandler;
     private int nextId;
     private int activeCount;
     private int publishDepth;
@@ -22,11 +23,29 @@ internal class SubscriptionList<T> {
     public SubscriptionList() {
         this.handlers = new List<Action<T>>();
         this.ids = new List<int>();
-        this.idToSlot = new Dictionary<int, int>();
+        this.idToSlot = null;
+        this.singleHandler = null;
         this.nextId = 0;
         this.activeCount = 0;
         this.publishDepth = 0;
         this.needsCompact = false;
+    }
+
+    private int FindSlot(int subscriptionId) {
+        if (this.idToSlot != null) {
+            int slot = -1;
+            if (this.idToSlot.TryGetValue(subscriptionId, out slot)) {
+                return slot;
+            }
+            return -1;
+        }
+        int n = this.ids.Count;
+        for (int i = 0; i < n; i = i + 1) {
+            if (this.ids[i] == subscriptionId && this.handlers[i] != null) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // 订阅（返回订阅编号，供退订用）。
@@ -41,18 +60,39 @@ internal class SubscriptionList<T> {
         int slot = this.handlers.Count;
         this.handlers.Add(handler);
         this.ids.Add(id);
-        this.idToSlot.Add(id, slot);
         this.activeCount = this.activeCount + 1;
+        if (slot == 0 && this.activeCount == 1) {
+            this.singleHandler = handler;
+        } else {
+            this.singleHandler = null;
+        }
+        if (this.idToSlot != null) {
+            this.idToSlot.Add(id, slot);
+        } else if (this.handlers.Count >= 8) {
+            Dictionary<int, int> map = new Dictionary<int, int>();
+            int n = this.handlers.Count;
+            for (int i = 0; i < n; i = i + 1) {
+                if (this.handlers[i] != null) {
+                    map.Add(this.ids[i], i);
+                }
+            }
+            this.idToSlot = map;
+        }
         return id;
     }
 
     // 退订（返回是否真的退订了；编号不存在或已退订都返回 false）。
     public bool Revoke(int subscriptionId) {
-        int slot = -1;
-        if (!this.idToSlot.TryGetValue(subscriptionId, out slot)) { return false; }
-        this.idToSlot.Remove(subscriptionId);
+        int slot = this.FindSlot(subscriptionId);
+        if (slot < 0) { return false; }
+        if (this.idToSlot != null) {
+            this.idToSlot.Remove(subscriptionId);
+        }
         if (slot >= 0 && slot < this.handlers.Count) {
             this.handlers[slot] = null;
+        }
+        if (slot == 0) {
+            this.singleHandler = null;
         }
         if (this.activeCount > 0) { this.activeCount = this.activeCount - 1; }
         if (this.handlers.Count >= 32 && this.activeCount * 2 <= this.handlers.Count) {
@@ -68,25 +108,34 @@ internal class SubscriptionList<T> {
     private void Compact() {
         List<Action<T>> nextHandlers = new List<Action<T>>();
         List<int> nextIds = new List<int>();
-        Dictionary<int, int> nextMap = new Dictionary<int, int>();
         for (int i = 0; i < this.handlers.Count; i = i + 1) {
             Action<T> h = this.handlers[i];
             if (h == null) { continue; }
-            int id = this.ids[i];
-            int newSlot = nextHandlers.Count;
             nextHandlers.Add(h);
-            nextIds.Add(id);
-            nextMap.Add(id, newSlot);
+            nextIds.Add(this.ids[i]);
         }
         this.handlers = nextHandlers;
         this.ids = nextIds;
-        this.idToSlot = nextMap;
+        if (nextHandlers.Count == 1) {
+            this.singleHandler = nextHandlers[0];
+        } else {
+            this.singleHandler = null;
+        }
+        if (nextHandlers.Count >= 8) {
+            Dictionary<int, int> nextMap = new Dictionary<int, int>();
+            for (int i = 0; i < nextHandlers.Count; i = i + 1) {
+                nextMap.Add(nextIds[i], i);
+            }
+            this.idToSlot = nextMap;
+        } else {
+            this.idToSlot = null;
+        }
     }
 
     // 这个订阅编号是否已退订。
     public bool IsRevoked(int subscriptionId) {
         if (subscriptionId < 0 || subscriptionId >= this.nextId) { return false; }
-        return !this.idToSlot.ContainsKey(subscriptionId);
+        return this.FindSlot(subscriptionId) < 0;
     }
 
     // 有效订阅者数量（已退订的不算）。
@@ -96,6 +145,11 @@ internal class SubscriptionList<T> {
 
     // 广播：所有有效订阅者都收到（返回被调用的数量）。
     public int Publish(T message) {
+        Action<T> single = this.singleHandler;
+        if (single != null) {
+            single(message);
+            return 1;
+        }
         if (this.activeCount == 0) { return 0; }
         int called = 0;
         int n = this.handlers.Count;
@@ -121,6 +175,16 @@ internal class SubscriptionList<T> {
     // 广播（带单订阅者异常隔离：onError 非空时逐个捕获异常并继续投递后续订阅者）。
     public int Publish(T message, Action<Exception> onError) {
         if (onError == null) { return this.Publish(message); }
+        Action<T> single = this.singleHandler;
+        if (single != null) {
+            try {
+                single(message);
+                return 1;
+            } catch (Exception ex) {
+                onError(ex);
+                return 0;
+            }
+        }
         if (this.activeCount == 0) { return 0; }
         int called = 0;
         int n = this.handlers.Count;
@@ -147,8 +211,51 @@ internal class SubscriptionList<T> {
         return called;
     }
 
+    // 广播（总线级错误回调直通，避免逐通道分配错误闭包）。
+    public int PublishWithBus(T message, MessageBus bus, object rawMessage) {
+        Action<T> single = this.singleHandler;
+        if (single != null) {
+            try {
+                single(message);
+                return 1;
+            } catch (Exception ex) {
+                bus.ReportError(ex, rawMessage);
+                return 0;
+            }
+        }
+        if (this.activeCount == 0) { return 0; }
+        int called = 0;
+        int n = this.handlers.Count;
+        this.publishDepth = this.publishDepth + 1;
+        try {
+            for (int i = 0; i < n; i = i + 1) {
+                if (i >= this.handlers.Count) { break; }
+                Action<T> h = this.handlers[i];
+                if (h == null) { continue; }
+                try {
+                    h(message);
+                    called = called + 1;
+                } catch (Exception ex) {
+                    bus.ReportError(ex, rawMessage);
+                }
+            }
+        } finally {
+            this.publishDepth = this.publishDepth - 1;
+            if (this.publishDepth == 0 && this.needsCompact) {
+                this.needsCompact = false;
+                this.Compact();
+            }
+        }
+        return called;
+    }
+
     // 命令：只投给唯一一个有效订阅者（调用方要保证只有一个）。
     public void PublishOne(T message) {
+        Action<T> single = this.singleHandler;
+        if (single != null) {
+            single(message);
+            return;
+        }
         for (int i = 0; i < this.handlers.Count; i = i + 1) {
             Action<T> h = this.handlers[i];
             if (h == null) { continue; }

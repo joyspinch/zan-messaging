@@ -1,0 +1,47 @@
+using System;
+
+namespace Zan.Messaging;
+
+// 预编译中间件链的调用态承载（单线程非并发；仅在调用栈活跃期持有 ActiveBus 并在 finally 恢复/清空，杜绝 ARC 引用环）。
+internal class PipelineState {
+    public const int ModePublish = 0;
+    public const int ModeSend = 1;
+    public const int ModeCustom = 2;
+
+    public weak MessageBus ActiveBus;
+    public object CurMessage;
+    public int CurMode;
+    public Action CurFinal;
+    public int CurResult;
+    public int CurSendErr;
+
+    public PipelineState() {
+        this.ActiveBus = null;
+        this.CurMessage = null;
+        this.CurMode = 0;
+        this.CurFinal = null;
+        this.CurResult = 0;
+        this.CurSendErr = -1;
+    }
+
+    public void RunFinal() {
+        MessageBus bus = this.ActiveBus;
+        if (bus == null) { return; }
+        int mode = this.CurMode;
+        if (mode == PipelineState.ModePublish) {
+            this.CurResult = bus.DeliverDirectInternal(this.CurMessage);
+            return;
+        }
+        if (mode == PipelineState.ModeSend) {
+            int now = bus.CountHandlersInternal(this.CurMessage);
+            if (now != 1) {
+                this.CurSendErr = now;
+                return;
+            }
+            this.CurResult = bus.DeliverDirectInternal(this.CurMessage);
+            return;
+        }
+        Action finalAct = this.CurFinal;
+        if (finalAct != null) { finalAct(); }
+    }
+}

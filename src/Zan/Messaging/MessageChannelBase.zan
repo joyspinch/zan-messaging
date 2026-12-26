@@ -23,6 +23,7 @@ public class MessageChannelBase {
     // 合并判定+投递的内部快路径（不接受返回 -1，接受返回投递数；自定义子类未设置时自动回退 Accepts+Dispatch）。
     internal Func<object, int> tryDispatchField;
     internal Func<object, Action<Exception>, int> tryDispatchWithErrorField;
+    internal Func<object, MessageBus, int> tryDispatchWithBusField;
     internal Func<object, int> countIfAcceptsField;
 
     public MessageChannelBase() {
@@ -32,6 +33,7 @@ public class MessageChannelBase {
         this.handlerCountField = null;
         this.tryDispatchField = null;
         this.tryDispatchWithErrorField = null;
+        this.tryDispatchWithBusField = null;
         this.countIfAcceptsField = null;
     }
 
@@ -46,6 +48,15 @@ public class MessageChannelBase {
         if (this.tryDispatchWithErrorField != null) { return this.tryDispatchWithErrorField(message, onError); }
         if (!this.Accepts(message)) { return -1; }
         return this.Dispatch(message, onError);
+    }
+
+    internal int TryDispatchWithBus(object message, MessageBus bus) {
+        if (this.tryDispatchWithBusField != null) {
+            return this.tryDispatchWithBusField(message, bus);
+        }
+        return this.TryDispatch(message, (Exception ex) => {
+            bus.ReportError(ex, message);
+        });
     }
 
     internal int CountIfAccepts(object message) {

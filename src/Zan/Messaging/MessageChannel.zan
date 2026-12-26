@@ -28,6 +28,7 @@ public class MessageChannel<T> : MessageChannelBase {
         this.handlerCountField = () => { return subs.Count(); };
         this.tryDispatchField = (object m) => { if (!(m is T)) { return -1; } T typed = (T)m; return subs.Publish(typed); };
         this.tryDispatchWithErrorField = (object m, Action<Exception> onErr) => { if (!(m is T)) { return -1; } T typed = (T)m; return subs.Publish(typed, onErr); };
+        this.tryDispatchWithBusField = (object m, MessageBus bus) => { if (!(m is T)) { return -1; } T typed = (T)m; return subs.PublishWithBus(typed, bus, m); };
         this.countIfAcceptsField = (object m) => { if (!(m is T)) { return -1; } return subs.Count(); };
     }
 

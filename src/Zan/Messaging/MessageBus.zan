@@ -3,11 +3,13 @@ using System.Collections.Generic;
 
 namespace Zan.Messaging;
 
-// 进程内消息通道聚合器（非线程安全）：消除单字段 Holder 与 Delivery 包装类，直接基于数组槽位执行中间件与投递。
+// 进程内消息通道聚合器（非线程安全）：预编译无环中间件链并采用无闭包错误直通，消除热路径逐消息堆分配。
 public class MessageBus {
     private List<MessageChannelBase> channels;
     private List<MessageMiddleware> middleware;
     private Action<Exception, object> errorHandler;
+    private PipelineState pipeState;
+    private Action compiledHead;
     private int delivered;
     private int dispatchDepth;
     public static int MaxDispatchDepth = 64;
@@ -17,6 +19,8 @@ public class MessageBus {
         this.channels = new List<MessageChannelBase>();
         this.middleware = new List<MessageMiddleware>();
         this.errorHandler = null;
+        this.pipeState = null;
+        this.compiledHead = null;
         this.delivered = 0;
         this.dispatchDepth = 0;
     }
@@ -54,6 +58,7 @@ public class MessageBus {
                 "MessageBus.Use: middleware limit exceeded");
         }
         this.middleware.Add(handler);
+        this.compiledHead = null;
         return this;
     }
 
@@ -64,6 +69,37 @@ public class MessageBus {
         }
         this.errorHandler = handler;
         return this;
+    }
+
+    internal void EnterDirect(object message) {
+        if (this.dispatchDepth >= MessageBus.MaxDispatchDepth) {
+            throw new MessageException(MessageError.InvalidMessage, message,
+                "MessageBus.RunPipeline: max re-entrant dispatch depth exceeded");
+        }
+        this.dispatchDepth = this.dispatchDepth + 1;
+    }
+
+    internal void ExitDirect() {
+        this.dispatchDepth = this.dispatchDepth - 1;
+    }
+
+    private Action GetCompiledHead() {
+        Action head = this.compiledHead;
+        if (head != null) { return head; }
+        PipelineState st = this.pipeState;
+        if (st == null) {
+            st = new PipelineState();
+            this.pipeState = st;
+        }
+        Action next = () => { st.RunFinal(); };
+        for (int i = this.middleware.Count - 1; i >= 0; i = i - 1) {
+            MessageMiddleware mw = this.middleware[i];
+            if (mw == null) { continue; }
+            Action capturedNext = next;
+            next = () => { mw(st.CurMessage, capturedNext); };
+        }
+        this.compiledHead = next;
+        return next;
     }
 
     public int Publish(object message) {
@@ -77,13 +113,48 @@ public class MessageBus {
         }
         this.dispatchDepth = this.dispatchDepth + 1;
         try {
-            return this.DispatchDelivery(message);
+            if (this.middleware.Count == 0) {
+                int called = this.DeliverDirectInternal(message);
+                this.delivered = this.delivered + called;
+                return called;
+            }
+            return this.DispatchWithMiddleware(message);
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
         }
     }
 
-    private int CountHandlers(object message) {
+    private int DispatchWithMiddleware(object message) {
+        Action head = this.GetCompiledHead();
+        PipelineState st = this.pipeState;
+        MessageBus prevBus = st.ActiveBus;
+        object prevMsg = st.CurMessage;
+        int prevMode = st.CurMode;
+        Action prevFinal = st.CurFinal;
+        int prevResult = st.CurResult;
+        int prevSendErr = st.CurSendErr;
+        st.ActiveBus = this;
+        st.CurMessage = message;
+        st.CurMode = PipelineState.ModePublish;
+        st.CurFinal = null;
+        st.CurResult = 0;
+        st.CurSendErr = -1;
+        try {
+            head();
+            int called = st.CurResult;
+            this.delivered = this.delivered + called;
+            return called;
+        } finally {
+            st.ActiveBus = prevBus;
+            st.CurMessage = prevMsg;
+            st.CurMode = prevMode;
+            st.CurFinal = prevFinal;
+            st.CurResult = prevResult;
+            st.CurSendErr = prevSendErr;
+        }
+    }
+
+    internal int CountHandlersInternal(object message) {
         int handlers = 0;
         int n = this.channels.Count;
         for (int i = 0; i < n; i = i + 1) {
@@ -95,22 +166,23 @@ public class MessageBus {
         return handlers;
     }
 
-    private int DeliverDirect(object message) {
+    internal int DeliverDirectInternal(object message) {
         int called = 0;
         int channelCount = this.channels.Count;
-        for (int i = 0; i < channelCount && i < this.channels.Count; i = i + 1) {
-            MessageChannelBase channel = this.channels[i];
-            if (channel == null) { continue; }
-            if (this.errorHandler != null) {
-                MessageBus b = this;
-                int okCount = channel.TryDispatch(message, (Exception ex) => {
-                    b.ReportError(ex, message);
-                });
-                if (okCount >= 0) { called = called + okCount; }
-            } else {
+        if (this.errorHandler == null) {
+            for (int i = 0; i < channelCount && i < this.channels.Count; i = i + 1) {
+                MessageChannelBase channel = this.channels[i];
+                if (channel == null) { continue; }
                 int okCount = channel.TryDispatch(message);
                 if (okCount >= 0) { called = called + okCount; }
             }
+            return called;
+        }
+        for (int i = 0; i < channelCount && i < this.channels.Count; i = i + 1) {
+            MessageChannelBase channel = this.channels[i];
+            if (channel == null) { continue; }
+            int okCount = channel.TryDispatchWithBus(message, this);
+            if (okCount >= 0) { called = called + okCount; }
         }
         return called;
     }
@@ -120,7 +192,7 @@ public class MessageBus {
             throw new MessageException(MessageError.InvalidMessage, null,
                 "MessageBus.Send: the command must not be null");
         }
-        int handlers = this.CountHandlers(command);
+        int handlers = this.CountHandlersInternal(command);
         if (handlers == 0) {
             throw new MessageException(MessageError.NoHandler, command,
                 "MessageBus.Send: no handler is registered for this command");
@@ -136,53 +208,50 @@ public class MessageBus {
         this.dispatchDepth = this.dispatchDepth + 1;
         try {
             if (this.middleware.Count == 0) {
-                int called = this.DeliverDirect(command);
+                int called = this.DeliverDirectInternal(command);
                 this.delivered = this.delivered + called;
                 return;
             }
-            MessageBus self = this;
-            object[] msgBox = new object[1];
-            msgBox[0] = command;
-            int[] state = new int[2];
-            state[0] = -1;
-            state[1] = 0;
-            Action finalAction = () => {
-                int now = self.CountHandlers(msgBox[0]);
-                if (now != 1) {
-                    state[0] = now;
-                    return;
-                }
-                state[1] = self.DeliverDirect(msgBox[0]);
-            };
-            this.RunMiddleware(0, this.middleware.Count, msgBox, finalAction);
-            if (state[0] == 0) {
-                throw new MessageException(MessageError.NoHandler, msgBox[0],
+            Action head = this.GetCompiledHead();
+            PipelineState st = this.pipeState;
+            MessageBus prevBus = st.ActiveBus;
+            object prevMsg = st.CurMessage;
+            int prevMode = st.CurMode;
+            Action prevFinal = st.CurFinal;
+            int prevResult = st.CurResult;
+            int prevSendErr = st.CurSendErr;
+            st.ActiveBus = this;
+            st.CurMessage = command;
+            st.CurMode = PipelineState.ModeSend;
+            st.CurFinal = null;
+            st.CurResult = 0;
+            st.CurSendErr = -1;
+            int sendErr = -1;
+            int calledCount = 0;
+            try {
+                head();
+                sendErr = st.CurSendErr;
+                calledCount = st.CurResult;
+            } finally {
+                st.ActiveBus = prevBus;
+                st.CurMessage = prevMsg;
+                st.CurMode = prevMode;
+                st.CurFinal = prevFinal;
+                st.CurResult = prevResult;
+                st.CurSendErr = prevSendErr;
+            }
+            if (sendErr == 0) {
+                throw new MessageException(MessageError.NoHandler, command,
                     "MessageBus.Send: no handler is registered for this command");
             }
-            if (state[0] > 1) {
-                throw new MessageException(MessageError.TooManyHandlers, msgBox[0],
-                    "MessageBus.Send: expected exactly one handler, got " + state[0].ToString());
+            if (sendErr > 1) {
+                throw new MessageException(MessageError.TooManyHandlers, command,
+                    "MessageBus.Send: expected exactly one handler, got " + sendErr.ToString());
             }
-            this.delivered = this.delivered + state[1];
+            this.delivered = this.delivered + calledCount;
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
         }
-    }
-
-    private int DispatchDelivery(object message) {
-        if (this.middleware.Count == 0) {
-            int called = this.DeliverDirect(message);
-            this.delivered = this.delivered + called;
-            return called;
-        }
-        MessageBus self = this;
-        object[] msgBox = new object[1];
-        msgBox[0] = message;
-        int[] countBox = new int[1];
-        Action finalAction = () => { countBox[0] = self.DeliverDirect(msgBox[0]); };
-        this.RunMiddleware(0, this.middleware.Count, msgBox, finalAction);
-        this.delivered = this.delivered + countBox[0];
-        return countBox[0];
     }
 
     public void RunPipeline(object message, Action finalAction) {
@@ -192,14 +261,34 @@ public class MessageBus {
         }
         this.dispatchDepth = this.dispatchDepth + 1;
         try {
-            int mc = this.middleware.Count;
-            if (mc == 0) {
+            if (this.middleware.Count == 0) {
                 if (finalAction != null) { finalAction(); }
                 return;
             }
-            object[] msgBox = new object[1];
-            msgBox[0] = message;
-            this.RunMiddleware(0, mc, msgBox, finalAction);
+            Action head = this.GetCompiledHead();
+            PipelineState st = this.pipeState;
+            MessageBus prevBus = st.ActiveBus;
+            object prevMsg = st.CurMessage;
+            int prevMode = st.CurMode;
+            Action prevFinal = st.CurFinal;
+            int prevResult = st.CurResult;
+            int prevSendErr = st.CurSendErr;
+            st.ActiveBus = this;
+            st.CurMessage = message;
+            st.CurMode = PipelineState.ModeCustom;
+            st.CurFinal = finalAction;
+            st.CurResult = 0;
+            st.CurSendErr = -1;
+            try {
+                head();
+            } finally {
+                st.ActiveBus = prevBus;
+                st.CurMessage = prevMsg;
+                st.CurMode = prevMode;
+                st.CurFinal = prevFinal;
+                st.CurResult = prevResult;
+                st.CurSendErr = prevSendErr;
+            }
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
         }
@@ -211,21 +300,6 @@ public class MessageBus {
         string text = cause != null && cause.Message != null ? cause.Message : "subscriber failed";
         MessageException wrapped = new MessageException(MessageError.HandlerFailed, message, text, cause);
         handler(wrapped, message);
-    }
-
-    private void RunMiddleware(int index, int count, object[] msgBox, Action finalAction) {
-        if (index >= count || index >= this.middleware.Count) {
-            if (finalAction != null) { finalAction(); }
-            return;
-        }
-        MessageMiddleware current = this.middleware[index];
-        if (current == null) {
-            this.RunMiddleware(index + 1, count, msgBox, finalAction);
-            return;
-        }
-        MessageBus self = this;
-        int nextIdx = index + 1;
-        current(msgBox[0], () => { self.RunMiddleware(nextIdx, count, msgBox, finalAction); });
     }
 }
 

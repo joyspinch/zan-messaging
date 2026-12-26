@@ -22,10 +22,16 @@ public class QueryEndpoint<T, TResult> {
         if (bus == null) {
             return handler(query);
         }
+        if (bus.MiddlewareCount() == 0) {
+            bus.EnterDirect(query);
+            try {
+                return handler(query);
+            } finally {
+                bus.ExitDirect();
+            }
+        }
         TResult[] box = new TResult[1];
-        T[] qbox = new T[1];
-        qbox[0] = query;
-        Action finalAction = () => { box[0] = handler(qbox[0]); };
+        Action finalAction = () => { box[0] = handler(query); };
         bus.RunPipeline(query, finalAction);
         return box[0];
     }
