@@ -11,13 +11,13 @@ public class MessageException : Exception {
     // 出问题的消息的可读描述（没有则为空串）。
     public string messageText;
 
-    public MessageException(MessageError error, object message, string text) : base(text) {
+    public MessageException(MessageError error, object? message, string text) : base(text) {
         this.error = error;
         this.messageText = text != null ? text : "";
     }
 
     // 带原始异常的构造（订阅者抛错时用；原异常在 `InnerException` 里）。
-    public MessageException(MessageError error, object message, string text, Exception cause) : base(text, cause) {
+    public MessageException(MessageError error, object? message, string text, Exception cause) : base(text, cause) {
         this.error = error;
         this.messageText = text != null ? text : "";
     }

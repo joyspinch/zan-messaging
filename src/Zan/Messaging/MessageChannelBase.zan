@@ -13,18 +13,18 @@ namespace Zan.Messaging;
 // **这三个委托由派生类的构造器填好**，基类不碰类型信息。
 public class MessageChannelBase {
     // 类型判定（派生类构造器定型）。
-    protected Func<object, bool> acceptsField;
+    protected Func<object, bool>? acceptsField;
     // 投递（派生类构造器定型）。
-    protected Func<object, int> dispatchField;
+    protected Func<object, int>? dispatchField;
     // 带错误隔离回调的投递（派生类构造器定型）。
-    protected Func<object, Action<Exception>, int> dispatchWithErrorField;
+    protected Func<object, Action<Exception>, int>? dispatchWithErrorField;
     // 订阅者计数（派生类构造器定型）。
-    protected Func<int> handlerCountField;
+    protected Func<int>? handlerCountField;
     // 合并判定+投递的内部快路径（不接受返回 -1，接受返回投递数；自定义子类未设置时自动回退 Accepts+Dispatch）。
-    internal Func<object, int> tryDispatchField;
-    internal Func<object, Action<Exception>, int> tryDispatchWithErrorField;
-    internal Func<object, MessageBus, int> tryDispatchWithBusField;
-    internal Func<object, int> countIfAcceptsField;
+    internal Func<object, int>? tryDispatchField;
+    internal Func<object, Action<Exception>, int>? tryDispatchWithErrorField;
+    internal Func<object, MessageBus, int>? tryDispatchWithBusField;
+    internal Func<object, int>? countIfAcceptsField;
 
     public MessageChannelBase() {
         this.acceptsField = null;
@@ -37,51 +37,51 @@ public class MessageChannelBase {
         this.countIfAcceptsField = null;
     }
 
-    internal int TryDispatch(object message) {
-        if (this.tryDispatchField != null) { return this.tryDispatchField(message); }
+    internal int TryDispatch(object? message) {
+        if (this.tryDispatchField != null) { return this.tryDispatchField!(message); }
         if (!this.Accepts(message)) { return -1; }
         return this.Dispatch(message);
     }
 
-    internal int TryDispatch(object message, Action<Exception> onError) {
+    internal int TryDispatch(object? message, Action<Exception> onError) {
         if (onError == null) { return this.TryDispatch(message); }
-        if (this.tryDispatchWithErrorField != null) { return this.tryDispatchWithErrorField(message, onError); }
-        if (!this.Accepts(message)) { return -1; }
-        return this.Dispatch(message, onError);
+        if (this.tryDispatchWithErrorField != null) { return this.tryDispatchWithErrorField!(message, onError); }
+        if (!this.Accepts(message!)) { return -1; }
+        return this.Dispatch(message!, onError);
     }
 
-    internal int TryDispatchWithBus(object message, MessageBus bus) {
+    internal int TryDispatchWithBus(object? message, MessageBus bus) {
         if (this.tryDispatchWithBusField != null) {
-            return this.tryDispatchWithBusField(message, bus);
+            return this.tryDispatchWithBusField!(message, bus);
         }
         return this.TryDispatch(message, (Exception ex) => {
             bus.ReportError(ex, message);
         });
     }
 
-    internal int CountIfAccepts(object message) {
-        if (this.countIfAcceptsField != null) { return this.countIfAcceptsField(message); }
-        if (!this.Accepts(message)) { return -1; }
+    internal int CountIfAccepts(object? message) {
+        if (this.countIfAcceptsField != null) { return this.countIfAcceptsField!(message); }
+        if (!this.Accepts(message!)) { return -1; }
         return this.SubscriberCount();
     }
 
     // 这条通道收不收这条消息（按消息的运行期类型判断）。
-    public bool Accepts(object message) {
+    public bool Accepts(object? message) {
         if (this.acceptsField == null) { return false; }
-        return this.acceptsField(message);
+        return this.acceptsField!(message);
     }
 
     // 把消息投给订阅者（返回被调用的订阅者数量）。
-    public int Dispatch(object message) {
+    public int Dispatch(object? message) {
         if (this.dispatchField == null) { return 0; }
-        return this.dispatchField(message);
+        return this.dispatchField!(message);
     }
 
     // 把消息投给订阅者；当 onError 非空时按订阅者粒度隔离异常，不阻断后续订阅者。
-    public int Dispatch(object message, Action<Exception> onError) {
+    public int Dispatch(object? message, Action<Exception> onError) {
         if (onError == null) { return this.Dispatch(message); }
         if (this.dispatchWithErrorField != null) {
-            return this.dispatchWithErrorField(message, onError);
+            return this.dispatchWithErrorField!(message, onError);
         }
         try {
             return this.Dispatch(message);
@@ -94,6 +94,6 @@ public class MessageChannelBase {
     // 订阅者数量（已退订的不算）。
     public int SubscriberCount() {
         if (this.handlerCountField == null) { return 0; }
-        return this.handlerCountField();
+        return this.handlerCountField!();
     }
 }

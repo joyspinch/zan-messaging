@@ -8,10 +8,10 @@ internal class PipelineState {
     public const int ModeSend = 1;
     public const int ModeCustom = 2;
 
-    public weak MessageBus ActiveBus;
-    public object CurMessage;
+    public weak MessageBus? ActiveBus;
+    public object? CurMessage;
     public int CurMode;
-    public Action CurFinal;
+    public Action? CurFinal;
     public int CurResult;
     public int CurSendErr;
 
@@ -25,7 +25,7 @@ internal class PipelineState {
     }
 
     public void RunFinal() {
-        MessageBus bus = this.ActiveBus;
+        MessageBus? bus = this.ActiveBus;
         if (bus == null) { return; }
         int mode = this.CurMode;
         if (mode == PipelineState.ModePublish) {
@@ -38,10 +38,10 @@ internal class PipelineState {
                 this.CurSendErr = now;
                 return;
             }
-            this.CurResult = bus.DeliverDirectInternal(this.CurMessage);
+            this.CurResult = bus.DeliverDirectInternal(this.CurMessage!);
             return;
         }
-        Action finalAct = this.CurFinal;
+        Action? finalAct = this.CurFinal;
         if (finalAct != null) { finalAct(); }
     }
 }

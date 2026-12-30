@@ -7,9 +7,9 @@ namespace Zan.Messaging;
 public class MessageBus {
     private List<MessageChannelBase> channels;
     private List<MessageMiddleware> middleware;
-    private Action<Exception, object> errorHandler;
-    private PipelineState pipeState;
-    private Action compiledHead;
+    private Action<Exception, object>? errorHandler;
+    private PipelineState? pipeState;
+    private Action? compiledHead;
     private int delivered;
     private int dispatchDepth;
     public static int MaxDispatchDepth = 64;
@@ -84,9 +84,9 @@ public class MessageBus {
     }
 
     private Action GetCompiledHead() {
-        Action head = this.compiledHead;
+        Action? head = this.compiledHead;
         if (head != null) { return head; }
-        PipelineState st = this.pipeState;
+        PipelineState? st = this.pipeState;
         if (st == null) {
             st = new PipelineState();
             this.pipeState = st;
@@ -126,35 +126,35 @@ public class MessageBus {
 
     private int DispatchWithMiddleware(object message) {
         Action head = this.GetCompiledHead();
-        PipelineState st = this.pipeState;
-        MessageBus prevBus = st.ActiveBus;
-        object prevMsg = st.CurMessage;
-        int prevMode = st.CurMode;
-        Action prevFinal = st.CurFinal;
-        int prevResult = st.CurResult;
-        int prevSendErr = st.CurSendErr;
-        st.ActiveBus = this;
-        st.CurMessage = message;
-        st.CurMode = PipelineState.ModePublish;
-        st.CurFinal = null;
-        st.CurResult = 0;
-        st.CurSendErr = -1;
+        PipelineState? st = this.pipeState;
+        MessageBus? prevBus = st!.ActiveBus;
+        object? prevMsg = st!.CurMessage;
+        int prevMode = st!.CurMode;
+        Action? prevFinal = st!.CurFinal;
+        int prevResult = st!.CurResult;
+        int prevSendErr = st!.CurSendErr;
+        st!.ActiveBus = this;
+        st!.CurMessage = message;
+        st!.CurMode = PipelineState.ModePublish;
+        st!.CurFinal = null;
+        st!.CurResult = 0;
+        st!.CurSendErr = -1;
         try {
             head();
-            int called = st.CurResult;
+            int called = st!.CurResult;
             this.delivered = this.delivered + called;
             return called;
         } finally {
-            st.ActiveBus = prevBus;
-            st.CurMessage = prevMsg;
-            st.CurMode = prevMode;
-            st.CurFinal = prevFinal;
-            st.CurResult = prevResult;
-            st.CurSendErr = prevSendErr;
+            st!.ActiveBus = prevBus;
+            st!.CurMessage = prevMsg;
+            st!.CurMode = prevMode;
+            st!.CurFinal = prevFinal;
+            st!.CurResult = prevResult;
+            st!.CurSendErr = prevSendErr;
         }
     }
 
-    internal int CountHandlersInternal(object message) {
+    internal int CountHandlersInternal(object? message) {
         int handlers = 0;
         int n = this.channels.Count;
         for (int i = 0; i < n; i = i + 1) {
@@ -166,7 +166,7 @@ public class MessageBus {
         return handlers;
     }
 
-    internal int DeliverDirectInternal(object message) {
+    internal int DeliverDirectInternal(object? message) {
         int called = 0;
         int channelCount = this.channels.Count;
         if (this.errorHandler == null) {
@@ -213,32 +213,32 @@ public class MessageBus {
                 return;
             }
             Action head = this.GetCompiledHead();
-            PipelineState st = this.pipeState;
-            MessageBus prevBus = st.ActiveBus;
-            object prevMsg = st.CurMessage;
-            int prevMode = st.CurMode;
-            Action prevFinal = st.CurFinal;
-            int prevResult = st.CurResult;
-            int prevSendErr = st.CurSendErr;
-            st.ActiveBus = this;
-            st.CurMessage = command;
-            st.CurMode = PipelineState.ModeSend;
-            st.CurFinal = null;
-            st.CurResult = 0;
-            st.CurSendErr = -1;
+            PipelineState? st = this.pipeState;
+            MessageBus? prevBus = st!.ActiveBus;
+            object? prevMsg = st!.CurMessage;
+            int prevMode = st!.CurMode;
+            Action? prevFinal = st!.CurFinal;
+            int prevResult = st!.CurResult;
+            int prevSendErr = st!.CurSendErr;
+            st!.ActiveBus = this;
+            st!.CurMessage = command;
+            st!.CurMode = PipelineState.ModeSend;
+            st!.CurFinal = null;
+            st!.CurResult = 0;
+            st!.CurSendErr = -1;
             int sendErr = -1;
             int calledCount = 0;
             try {
                 head();
-                sendErr = st.CurSendErr;
-                calledCount = st.CurResult;
+                sendErr = st!.CurSendErr;
+                calledCount = st!.CurResult;
             } finally {
-                st.ActiveBus = prevBus;
-                st.CurMessage = prevMsg;
-                st.CurMode = prevMode;
-                st.CurFinal = prevFinal;
-                st.CurResult = prevResult;
-                st.CurSendErr = prevSendErr;
+                st!.ActiveBus = prevBus;
+                st!.CurMessage = prevMsg;
+                st!.CurMode = prevMode;
+                st!.CurFinal = prevFinal;
+                st!.CurResult = prevResult;
+                st!.CurSendErr = prevSendErr;
             }
             if (sendErr == 0) {
                 throw new MessageException(MessageError.NoHandler, command,
@@ -266,36 +266,36 @@ public class MessageBus {
                 return;
             }
             Action head = this.GetCompiledHead();
-            PipelineState st = this.pipeState;
-            MessageBus prevBus = st.ActiveBus;
-            object prevMsg = st.CurMessage;
-            int prevMode = st.CurMode;
-            Action prevFinal = st.CurFinal;
-            int prevResult = st.CurResult;
-            int prevSendErr = st.CurSendErr;
-            st.ActiveBus = this;
-            st.CurMessage = message;
-            st.CurMode = PipelineState.ModeCustom;
-            st.CurFinal = finalAction;
-            st.CurResult = 0;
-            st.CurSendErr = -1;
+            PipelineState? st = this.pipeState;
+            MessageBus? prevBus = st!.ActiveBus;
+            object? prevMsg = st!.CurMessage;
+            int prevMode = st!.CurMode;
+            Action? prevFinal = st!.CurFinal;
+            int prevResult = st!.CurResult;
+            int prevSendErr = st!.CurSendErr;
+            st!.ActiveBus = this;
+            st!.CurMessage = message;
+            st!.CurMode = PipelineState.ModeCustom;
+            st!.CurFinal = finalAction;
+            st!.CurResult = 0;
+            st!.CurSendErr = -1;
             try {
                 head();
             } finally {
-                st.ActiveBus = prevBus;
-                st.CurMessage = prevMsg;
-                st.CurMode = prevMode;
-                st.CurFinal = prevFinal;
-                st.CurResult = prevResult;
-                st.CurSendErr = prevSendErr;
+                st!.ActiveBus = prevBus;
+                st!.CurMessage = prevMsg;
+                st!.CurMode = prevMode;
+                st!.CurFinal = prevFinal;
+                st!.CurResult = prevResult;
+                st!.CurSendErr = prevSendErr;
             }
         } finally {
             this.dispatchDepth = this.dispatchDepth - 1;
         }
     }
 
-    public void ReportError(Exception cause, object message) {
-        Action<Exception, object> handler = this.errorHandler;
+    public void ReportError(Exception cause, object? message) {
+        Action<Exception, object>? handler = this.errorHandler;
         if (handler == null) { return; }
         string text = cause != null && cause.Message != null ? cause.Message : "subscriber failed";
         MessageException wrapped = new MessageException(MessageError.HandlerFailed, message, text, cause);

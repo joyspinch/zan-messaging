@@ -13,8 +13,8 @@ internal class SubscriptionList<T> {
     // 订阅者槽位（退订后置 null，立即释放闭包引用；空洞过多时保序紧凑防止长期退订内存无限增长）。
     private List<Action<T>> handlers;
     private List<int> ids;
-    private Dictionary<int, int> idToSlot;
-    private Action<T> singleHandler;
+    private Dictionary<int, int>? idToSlot;
+    private Action<T>? singleHandler;
     private int nextId;
     private int activeCount;
     private int publishDepth;
@@ -34,7 +34,7 @@ internal class SubscriptionList<T> {
     private int FindSlot(int subscriptionId) {
         if (this.idToSlot != null) {
             int slot = -1;
-            if (this.idToSlot.TryGetValue(subscriptionId, out slot)) {
+            if (this.idToSlot!.TryGetValue(subscriptionId, out slot)) {
                 return slot;
             }
             return -1;
@@ -67,7 +67,7 @@ internal class SubscriptionList<T> {
             this.singleHandler = null;
         }
         if (this.idToSlot != null) {
-            this.idToSlot.Add(id, slot);
+            this.idToSlot!.Add(id, slot);
         } else if (this.handlers.Count >= 8) {
             Dictionary<int, int> map = new Dictionary<int, int>();
             int n = this.handlers.Count;
@@ -86,7 +86,7 @@ internal class SubscriptionList<T> {
         int slot = this.FindSlot(subscriptionId);
         if (slot < 0) { return false; }
         if (this.idToSlot != null) {
-            this.idToSlot.Remove(subscriptionId);
+            this.idToSlot!.Remove(subscriptionId);
         }
         if (slot >= 0 && slot < this.handlers.Count) {
             this.handlers[slot] = null;
@@ -145,7 +145,7 @@ internal class SubscriptionList<T> {
 
     // 广播：所有有效订阅者都收到（返回被调用的数量）。
     public int Publish(T message) {
-        Action<T> single = this.singleHandler;
+        Action<T>? single = this.singleHandler;
         if (single != null) {
             single(message);
             return 1;
@@ -175,7 +175,7 @@ internal class SubscriptionList<T> {
     // 广播（带单订阅者异常隔离：onError 非空时逐个捕获异常并继续投递后续订阅者）。
     public int Publish(T message, Action<Exception> onError) {
         if (onError == null) { return this.Publish(message); }
-        Action<T> single = this.singleHandler;
+        Action<T>? single = this.singleHandler;
         if (single != null) {
             try {
                 single(message);
@@ -213,7 +213,7 @@ internal class SubscriptionList<T> {
 
     // 广播（总线级错误回调直通，避免逐通道分配错误闭包）。
     public int PublishWithBus(T message, MessageBus bus, object rawMessage) {
-        Action<T> single = this.singleHandler;
+        Action<T>? single = this.singleHandler;
         if (single != null) {
             try {
                 single(message);
@@ -251,7 +251,7 @@ internal class SubscriptionList<T> {
 
     // 命令：只投给唯一一个有效订阅者（调用方要保证只有一个）。
     public void PublishOne(T message) {
-        Action<T> single = this.singleHandler;
+        Action<T>? single = this.singleHandler;
         if (single != null) {
             single(message);
             return;

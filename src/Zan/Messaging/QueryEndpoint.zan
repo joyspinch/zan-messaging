@@ -4,8 +4,8 @@ namespace Zan.Messaging;
 
 // 查询端点：泛型 "请求 -> 结果" 处理者，保留值类型返回值不经过 object 擦除。
 public class QueryEndpoint<T, TResult> {
-    public MessageBus Bus;
-    public Func<T, TResult> Handler;
+    public MessageBus? Bus;
+    public Func<T, TResult>? Handler;
 
     public QueryEndpoint() {
         this.Bus = null;
@@ -17,21 +17,21 @@ public class QueryEndpoint<T, TResult> {
             throw new MessageException(MessageError.NoHandler, null,
                 "QueryEndpoint.Handle: no handler is set");
         }
-        Func<T, TResult> handler = this.Handler;
-        MessageBus bus = this.Bus;
+        Func<T, TResult>? handler = this.Handler;
+        MessageBus? bus = this.Bus;
         if (bus == null) {
-            return handler(query);
+            return handler!(query);
         }
         if (bus.MiddlewareCount() == 0) {
             bus.EnterDirect(query);
             try {
-                return handler(query);
+                return handler!(query);
             } finally {
                 bus.ExitDirect();
             }
         }
         TResult[] box = new TResult[1];
-        Action finalAction = () => { box[0] = handler(query); };
+        Action finalAction = () => { box[0] = handler!(query); };
         bus.RunPipeline(query, finalAction);
         return box[0];
     }
